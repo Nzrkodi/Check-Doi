@@ -267,7 +267,7 @@ func handle(ctx context.Context, u Update) error {
 	var result Result
 	switch text {
 	case "/start", "/help":
-		reply = "Selamat datang di DuitKu AI! Contoh: beli kopi 25rb dan bensin 50rb. /saldo untuk saldo tercatat. /help untuk bantuan."
+		reply = "Selamat datang di DuitKu AI!\n\nCatat transaksi dengan kalimat biasa, contoh: beli kopi 25rb dan bensin 50rb.\n\nPerintah:\n/saldo - saldo tercatat\n/riwayat - 10 transaksi terakhir\n/bulan - ringkasan bulan ini\n/help - bantuan"
 	case "/saldo":
 		var n int64
 		if e := db.QueryRow(ctx, "SELECT COALESCE(SUM(CASE WHEN type='income' THEN amount ELSE -amount END),0)::bigint FROM transactions WHERE user_id=$1", id).Scan(&n); e != nil {
