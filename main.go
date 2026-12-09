@@ -12,10 +12,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -152,6 +154,101 @@ func send(ctx context.Context, id int64, msg string) error {
 	return e
 }
 func rupiah(n int64) string { return "Rp" + strconv.FormatInt(n, 10) }
+
+var jakarta = func() *time.Location {
+	loc, e := time.LoadLocation("Asia/Jakarta")
+	if e != nil {
+		return time.FixedZone("WIB", 7*3600)
+	}
+	return loc
+}()
+
+func signed(t Transaction) string {
+	if t.Type == "income" {
+		return "+" + rupiah(t.Amount)
+	}
+	return "-" + rupiah(t.Amount)
+}
+func riwayat(ctx context.Context, id int64) (string, error) {
+	rows, e := db.Query(ctx, "SELECT type, category, description, amount, created_at FROM transactions WHERE user_id=$1 ORDER BY created_at DESC, id DESC LIMIT 10", id)
+	if e != nil {
+		return "", e
+	}
+	defer rows.Close()
+	var b strings.Builder
+	b.WriteString("10 transaksi terakhir:")
+	n := 0
+	for rows.Next() {
+		var t Transaction
+		var at time.Time
+		if e = rows.Scan(&t.Type, &t.Category, &t.Description, &t.Amount, &at); e != nil {
+			return "", e
+		}
+		b.WriteString("\n" + at.In(jakarta).Format("02 Jan 15:04") + "  " + t.Description + "  " + signed(t))
+		n++
+	}
+	if e = rows.Err(); e != nil {
+		return "", e
+	}
+	if n == 0 {
+		return "Belum ada transaksi tercatat.", nil
+	}
+	return b.String(), nil
+}
+func ringkasanBulan(ctx context.Context, id int64, now time.Time) (string, error) {
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, jakarta)
+	end := start.AddDate(0, 1, 0)
+	rows, e := db.Query(ctx, "SELECT type, category, amount FROM transactions WHERE user_id=$1 AND created_at >= $2 AND created_at < $3", id, start, end)
+	if e != nil {
+		return "", e
+	}
+	defer rows.Close()
+	var income, expense int64
+	perKategori := map[string]int64{}
+	for rows.Next() {
+		var typ, cat string
+		var amt int64
+		if e = rows.Scan(&typ, &cat, &amt); e != nil {
+			return "", e
+		}
+		if typ == "income" {
+			income += amt
+		} else {
+			expense += amt
+			perKategori[cat] += amt
+		}
+	}
+	if e = rows.Err(); e != nil {
+		return "", e
+	}
+	if income == 0 && expense == 0 {
+		return "Belum ada transaksi di " + now.In(jakarta).Format("Jan 2006") + ".", nil
+	}
+	var b strings.Builder
+	b.WriteString("Ringkasan " + now.In(jakarta).Format("Jan 2006") + ":")
+	b.WriteString("\nPemasukan: +" + rupiah(income))
+	b.WriteString("\nPengeluaran: -" + rupiah(expense))
+	selisih := income - expense
+	sign := "+"
+	if selisih < 0 {
+		sign = "-"
+		selisih = -selisih
+	}
+	b.WriteString("\nSelisih: " + sign + rupiah(selisih))
+	if len(perKategori) > 0 {
+		kats := make([]string, 0, len(perKategori))
+		for k := range perKategori {
+			kats = append(kats, k)
+		}
+		sort.Slice(kats, func(i, j int) bool { return perKategori[kats[i]] > perKategori[kats[j]] })
+		b.WriteString("\n\nPengeluaran per kategori:")
+		for _, k := range kats {
+			b.WriteString("\n" + k + ": -" + rupiah(perKategori[k]))
+		}
+	}
+	return b.String(), nil
+}
+
 func handle(ctx context.Context, u Update) error {
 	m := u.Message
 	if m == nil || m.Chat.Type != "private" || m.From.ID == 0 || m.Text == "" {
@@ -177,6 +274,18 @@ func handle(ctx context.Context, u Update) error {
 			return e
 		}
 		reply = "Saldo tercatat: " + rupiah(n)
+	case "/riwayat":
+		r, e := riwayat(ctx, id)
+		if e != nil {
+			return e
+		}
+		reply = r
+	case "/bulan":
+		r, e := ringkasanBulan(ctx, id, time.Now().In(jakarta))
+		if e != nil {
+			return e
+		}
+		reply = r
 	default:
 		if strings.HasPrefix(text, "/") || len(text) > 2000 {
 			reply = "Gunakan /help atau kirim transaksi maksimal 2000 byte."

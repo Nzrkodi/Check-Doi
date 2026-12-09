@@ -61,3 +61,12 @@ func TestParseRejectsInvalidAmount(t *testing.T) {
 		t.Fatalf("expected errBadAIOutput, got %v", e)
 	}
 }
+
+func TestSigned(t *testing.T) {
+	if got := signed(Transaction{Type: "income", Amount: 8000000}); got != "+Rp8000000" {
+		t.Fatalf("income: %q", got)
+	}
+	if got := signed(Transaction{Type: "expense", Amount: 25000}); got != "-Rp25000" {
+		t.Fatalf("expense: %q", got)
+	}
+}
